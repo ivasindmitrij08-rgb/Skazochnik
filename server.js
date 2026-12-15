@@ -252,7 +252,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   loadEnv(envPath);
   const port = Number.parseInt(process.env.PORT || '3000', 10);
   const server = buildServer();
-  server.listen(port, () => {
+  server.listen(port, '0.0.0.0', () => {
     console.log(`Сказочник запущен: http://localhost:${port}  (режим: ${{ mock: 'ДЕМО, без нейросети', 'openai-compatible': 'нейросеть через cloud.ru', gigachat: 'GigaChat напрямую' }[server.mode] || server.mode})`);
     const KNOWN = ['OPENAI_API_KEY', 'LLM_API_KEY', 'CLOUD_RU_BASE_URL', 'LLM_BASE_URL', 'OPENAI_BASE_URL', 'LLM_MODEL',
       'GIGACHAT_AUTH_KEY', 'GIGACHAT_SCOPE', 'GIGACHAT_MODEL', 'GIGACHAT_OAUTH_URL', 'GIGACHAT_API_URL',
