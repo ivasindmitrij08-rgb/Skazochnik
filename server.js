@@ -1,7 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { loadEnv, envNames, suggestName } from './lib/env.js';
 import { HttpError, validateRequest, clean } from './lib/safety.js';
 import { buildMessages, parseStory, validateStory } from './lib/prompt.js';
@@ -13,6 +13,8 @@ import { createStore } from './lib/store.js';
 import { synthesizeSpeech } from './tts.js';
 import { generateIllustrations } from './illustration.js';
 import { createStoryVideo } from './video.js';
+
+console.log('SERVER STARTING');
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -50,8 +52,8 @@ export function buildServer({ env = process.env, store, giga, llm, log = console
         request
       })));
 
-  const hits = new Map();        
-  const inFlight = new Set();    
+  const hits = new Map();
+  const inFlight = new Set();
 
   function rateLimited(ip) {
     const now = Date.now();
@@ -119,13 +121,13 @@ export function buildServer({ env = process.env, store, giga, llm, log = console
         throw new HttpError(402, 'paywall', 'Бесплатная сказка уже использована.');
       }
       if (inFlight.has(deviceId)) throw new HttpError(429, 'busy', 'Сказка уже сочиняется, подождите немного.');
-     
+
       inFlight.add(deviceId);
       try {
         // 1. Текст
         const story = await generate(ctx);
         const count = subscribed ? st.getCount(deviceId) : st.increment(deviceId);
-       
+
         // 2. Аудио (с защитой от обрыва)
         let audioUrl = null;
         let audioPath = null;
@@ -134,10 +136,10 @@ export function buildServer({ env = process.env, store, giga, llm, log = console
             if (!fs.existsSync(audioDir)) fs.mkdirSync(audioDir, { recursive: true });
             const audioFilename = `story_${deviceId.slice(0, 8)}_${Date.now()}.wav`;
             audioPath = path.join(audioDir, audioFilename);
-           
+
             // Очистка текста от эмодзи
             const cleanTextForTTS = story.text.replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1F1E6}-\u{1F1FF}]/gu, '');
-           
+
             await synthesizeSpeech(cleanTextForTTS, audioPath);
             audioUrl = `/audio/${audioFilename}`;
             log(`[audio] ok ${audioFilename}`);
@@ -156,7 +158,7 @@ export function buildServer({ env = process.env, store, giga, llm, log = console
                 log(`[video] Начинаем генерацию иллюстраций...`);
                 const imageDir = path.join(PUBLIC, 'images');
                 if (!fs.existsSync(imageDir)) fs.mkdirSync(imageDir, { recursive: true });
-               
+
                 const imagePaths = await generateIllustrations(story.text, deviceId, imageDir);
                 log(`[video] Иллюстрации готовы: ${imagePaths.length} шт.`);
 
@@ -164,7 +166,7 @@ export function buildServer({ env = process.env, store, giga, llm, log = console
                 if (!fs.existsSync(videoDir)) fs.mkdirSync(videoDir, { recursive: true });
                 const videoFilename = `story_${deviceId.slice(0, 8)}_${Date.now()}.mp4`;
                 const videoPath = path.join(videoDir, videoFilename);
-               
+
                 await createStoryVideo(imagePaths, audioPath, videoPath);
                 videoUrl = `/video/${videoFilename}`;
                 log(`[video] ok ${videoFilename}`);
@@ -246,31 +248,32 @@ export function buildServer({ env = process.env, store, giga, llm, log = console
   return server;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const envPath = path.join(ROOT, '.env');
-  const envFound = fs.existsSync(envPath);
-  loadEnv(envPath);
-  const port = Number.parseInt(process.env.PORT || '3000', 10);
-  const server = buildServer();
-  server.listen(port, '0.0.0.0', () => {
-    console.log(`Сказочник запущен: http://localhost:${port}  (режим: ${{ mock: 'ДЕМО, без нейросети', 'openai-compatible': 'нейросеть через cloud.ru', gigachat: 'GigaChat напрямую' }[server.mode] || server.mode})`);
-    const KNOWN = ['OPENAI_API_KEY', 'LLM_API_KEY', 'CLOUD_RU_BASE_URL', 'LLM_BASE_URL', 'OPENAI_BASE_URL', 'LLM_MODEL',
-      'GIGACHAT_AUTH_KEY', 'GIGACHAT_SCOPE', 'GIGACHAT_MODEL', 'GIGACHAT_OAUTH_URL', 'GIGACHAT_API_URL',
-      'FREE_STORIES', 'PORT', 'MOCK', 'DATA_DIR', 'SUBSCRIBER_IDS', 'TRUST_PROXY', 'CERTS_DIR', 'TTS_VOICE', 'TTS_URL', 'KANDINSKY_API_KEY', 'KANDINSKY_SECRET_KEY'];
-    for (const name of envNames(envPath)) {
-      if (KNOWN.includes(name)) continue;
-      const hint = suggestName(name, KNOWN);
-      console.log(`ВНИМАНИЕ: в .env есть неизвестная переменная ${name}.${hint ? ` Возможно, опечатка: должно быть ${hint}.` : ''}`);
+// ВСЕГДА запускаем сервер
+const envPath = path.join(ROOT, '.env');
+const envFound = fs.existsSync(envPath);
+loadEnv(envPath);
+
+const port = Number.parseInt(process.env.PORT || '3000', 10);
+const server = buildServer();
+
+server.listen(port, '0.0.0.0', () => {
+  console.log(`Сказочник запущен: http://localhost:${port}  (режим: ${{ mock: 'ДЕМО, без нейросети', 'openai-compatible': 'нейросеть через cloud.ru', gigachat: 'GigaChat напрямую' }[server.mode] || server.mode})`);
+  const KNOWN = ['OPENAI_API_KEY', 'LLM_API_KEY', 'CLOUD_RU_BASE_URL', 'LLM_BASE_URL', 'OPENAI_BASE_URL', 'LLM_MODEL',
+    'GIGACHAT_AUTH_KEY', 'GIGACHAT_SCOPE', 'GIGACHAT_MODEL', 'GIGACHAT_OAUTH_URL', 'GIGACHAT_API_URL',
+    'FREE_STORIES', 'PORT', 'MOCK', 'DATA_DIR', 'SUBSCRIBER_IDS', 'TRUST_PROXY', 'CERTS_DIR', 'TTS_VOICE', 'TTS_URL', 'KANDINSKY_API_KEY', 'KANDINSKY_SECRET_KEY'];
+  for (const name of envNames(envPath)) {
+    if (KNOWN.includes(name)) continue;
+    const hint = suggestName(name, KNOWN);
+    console.log(`ВНИМАНИЕ: в .env есть неизвестная переменная ${name}.${hint ? ` Возможно, опечатка: должно быть ${hint}.` : ''}`);
+  }
+  if (server.mode === 'mock') {
+    if (process.env.MOCK === '1') {
+      console.log('ВНИМАНИЕ: в .env стоит MOCK=1, нейросеть отключена. Сказки подставные.');
+    } else if (!envFound) {
+      console.log(`ВНИМАНИЕ: файл .env не найден. Он должен лежать здесь: ${envPath}`);
+      console.log('Сейчас сказки подставные (демо).');
+    } else {
+      console.log('ВНИМАНИЕ: файл .env найден, но в нём нет ключа (строка OPENAI_API_KEY=...). Сейчас сказки подставные (демо).');
     }
-    if (server.mode === 'mock') {
-      if (process.env.MOCK === '1') {
-        console.log('ВНИМАНИЕ: в .env стоит MOCK=1, нейросеть отключена. Сказки подставные.');
-      } else if (!envFound) {
-        console.log(`ВНИМАНИЕ: файл .env не найден. Он должен лежать здесь: ${envPath}`);
-        console.log('Сейчас сказки подставные (демо).');
-      } else {
-        console.log('ВНИМАНИЕ: файл .env найден, но в нём нет ключа (строка OPENAI_API_KEY=...). Сейчас сказки подставные (демо).');
-      }
-    }
-  });
-}
+  }
+});
