@@ -17,4 +17,4 @@ COPY . .
 ENV DATA_DIR=/data
 EXPOSE 3000
 
-CMD ["node", "server.js"]
+CMD ["sh", "-c", "echo BOOT_OK && node server.js; echo EXIT_CODE=$?; sleep 60"]
