@@ -1,0 +1,19 @@
+{
+  "name": "skazki",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Сказочник: сказки про ребёнка с продолжениями (этап 1: текст)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "videoshow": "^0.1.12",
+    "ws": "^8.23.1"
+  }
+}

@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+!.env.example
+/data/
+public/audio/
+*.wav
+*.mp3
+.DS_Store
