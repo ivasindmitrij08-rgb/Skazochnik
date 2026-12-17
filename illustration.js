@@ -3,8 +3,12 @@ import path from 'node:path';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Очистка текста для промпта
-function cleanPrompt(text, maxLen = 180) {
+// Генерация безопасного 32-битного seed (макс. 2147483647)
+function makeSeed(offset = 0) {
+  return (Math.floor(Date.now() / 1000) + offset * 997) % 2147483647;
+}
+
+function cleanPrompt(text, maxLen = 160) {
   const cleaned = String(text || '')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/["«»„“”]/g, '')
@@ -14,7 +18,6 @@ function cleanPrompt(text, maxLen = 180) {
   return cleaned.length > maxLen ? cleaned.slice(0, maxLen).trim() + '...' : cleaned;
 }
 
-// Поиск главных героев для единообразия иллюстраций
 function extractCharacterAnchors(storyText) {
   const intro = String(storyText || '').slice(0, 600);
   const matches = new Set();
@@ -43,15 +46,14 @@ function extractCharacterAnchors(storyText) {
   return [...matches].filter(Boolean).join(', ');
 }
 
-// Выбор 3 ключевых сцен: начало, середина, финал
 function pickScenes(storyText) {
   const sentences = String(storyText || '')
     .split(/(?<=[.!?])\s+/)
-    .map((s) => cleanPrompt(s, 160))
+    .map((s) => cleanPrompt(s, 150))
     .filter((s) => s.length >= 18);
 
   if (sentences.length === 0) {
-    return [cleanPrompt(storyText, 160) || 'a magical fairy tale adventure'];
+    return [cleanPrompt(storyText, 150) || 'a magical fairy tale adventure'];
   }
 
   const middleStart = Math.floor(sentences.length / 3);
@@ -77,7 +79,6 @@ function pickScenes(storyText) {
   return result;
 }
 
-// Запрос картинки через новый API gen.pollinations.ai с ключом
 async function fetchImage(url, filePath, apiKey) {
   const headers = {
     'Accept': 'image/jpeg,image/png,image/*;q=0.8'
@@ -94,7 +95,7 @@ async function fetchImage(url, filePath, apiKey) {
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    throw new Error(`HTTP ${response.status} ${errText.slice(0, 200)}`);
+    throw new Error(`HTTP ${response.status} ${errText.slice(0, 250)}`);
   }
 
   const contentType = response.headers.get('content-type') || '';
@@ -112,15 +113,12 @@ async function fetchImage(url, filePath, apiKey) {
   return buffer.length;
 }
 
-/**
-* Генерация иллюстраций через Pollinations.ai (gen.pollinations.ai)
-*/
 export async function generateIllustrations(storyText, deviceId, imageDir) {
   await fs.mkdir(imageDir, { recursive: true });
 
   const apiKey = String(process.env.POLLINATIONS_API_KEY || '').trim();
   if (!apiKey) {
-    console.warn('[illustration] ВНИМАНИЕ: POLLINATIONS_API_KEY не задан. Запросы могут отклоняться с ошибкой 402.');
+    console.warn('[illustration] ВНИМАНИЕ: POLLINATIONS_API_KEY не задан.');
   }
 
   const anchors = extractCharacterAnchors(storyText);
@@ -130,27 +128,30 @@ export async function generateIllustrations(storyText, deviceId, imageDir) {
   console.log(`[illustration] Найдено сцен: ${scenes.length}${anchors ? `, герои: ${anchors}` : ''}`);
 
   const imagePaths = [];
-  const PAUSE_MS = 6000; // Пауза 6 сек между запросами под лимит requestLimit: 5
+  const PAUSE_MS = 6000;
 
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
     const characterPart = anchors ? `main characters: ${anchors}, ` : '';
-    const prompt = `Children's book illustration, fairy tale art style, ${characterPart}scene: ${scene}. Soft warm colors, no text, no watermark`.slice(0, 450);
+    const prompt = `Children's book illustration, fairy tale art style, ${characterPart}scene: ${scene}. Soft warm colors, no text`.slice(0, 400);
 
     const filename = `story_${safeDevice}_${Date.now()}_${i}.jpg`;
     const filePath = path.join(imageDir, filename);
 
     let saved = false;
     for (let attempt = 1; attempt <= 2; attempt++) {
+      const seed = makeSeed(i * 10 + attempt);
+
+      // Вариант 1: стандартные параметры с 32-битным seed
       const params = new URLSearchParams({
         model: 'flux',
         width: '1024',
         height: '1024',
-        seed: String(Date.now() + i * 997 + attempt * 131)
+        seed: String(seed),
+        nologo: 'true'
       });
 
-      // Новый эндпоинт gen.pollinations.ai
-      const url = `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?${params.toString()}`;
+      let url = `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?${params.toString()}`;
 
       try {
         console.log(`[illustration] Сцена ${i + 1}/${scenes.length}, попытка ${attempt}...`);
@@ -161,6 +162,22 @@ export async function generateIllustrations(storyText, deviceId, imageDir) {
         break;
       } catch (err) {
         console.error(`[illustration] Ошибка (сцена ${i + 1}, попытка ${attempt}): ${err.message}`);
+
+        // Если 400 — пробуем минимальный вариант без лишних параметров
+        if (attempt === 1 && /HTTP 400/.test(err.message)) {
+          try {
+            const simpleUrl = `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?width=1024&height=1024&seed=${seed}`;
+            console.log(`[illustration] Пробуем упрощённый запрос без model/nologo...`);
+            const bytes = await fetchImage(simpleUrl, filePath, apiKey);
+            console.log(`[illustration] Сохранено (упрощённо): ${filename} (${bytes} байт)`);
+            imagePaths.push(filePath);
+            saved = true;
+            break;
+          } catch (err2) {
+            console.error(`[illustration] Упрощённый запрос тоже не сработал: ${err2.message}`);
+          }
+        }
+
         if (attempt < 2) await sleep(PAUSE_MS);
       }
     }
