@@ -3,7 +3,7 @@ import path from 'node:path';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Убираем лишние символы, кавычки и переносы, чтобы не ломать URL
+// Очистка текста для промпта
 function cleanPrompt(text, maxLen = 180) {
   const cleaned = String(text || '')
     .replace(/[\r\n\t]+/g, ' ')
@@ -14,7 +14,7 @@ function cleanPrompt(text, maxLen = 180) {
   return cleaned.length > maxLen ? cleaned.slice(0, maxLen).trim() + '...' : cleaned;
 }
 
-// Пытаемся вытащить главного героя/персонажей из начала сказки для единообразия
+// Поиск главных героев для единообразия иллюстраций
 function extractCharacterAnchors(storyText) {
   const intro = String(storyText || '').slice(0, 600);
   const matches = new Set();
@@ -43,7 +43,7 @@ function extractCharacterAnchors(storyText) {
   return [...matches].filter(Boolean).join(', ');
 }
 
-// Выбираем 3 ключевые сцены: начало, середина, финал
+// Выбор 3 ключевых сцен: начало, середина, финал
 function pickScenes(storyText) {
   const sentences = String(storyText || '')
     .split(/(?<=[.!?])\s+/)
@@ -57,7 +57,9 @@ function pickScenes(storyText) {
   const middleStart = Math.floor(sentences.length / 3);
   const middleEnd = Math.max(middleStart + 1, Math.ceil((sentences.length * 2) / 3));
   const middleCandidates = sentences.slice(middleStart, middleEnd);
-  const middleScene = middleCandidates.sort((a, b) => b.length - a.length)[0] || sentences[Math.floor(sentences.length / 2)];
+  const middleScene =
+    middleCandidates.sort((a, b) => b.length - a.length)[0] ||
+    sentences[Math.floor(sentences.length / 2)];
 
   const opening = sentences[0];
   const ending = sentences[sentences.length - 1];
@@ -75,13 +77,12 @@ function pickScenes(storyText) {
   return result;
 }
 
-async function fetchImage(url, filePath) {
+// Запрос картинки через новый API gen.pollinations.ai с ключом
+async function fetchImage(url, filePath, apiKey) {
   const headers = {
     'Accept': 'image/jpeg,image/png,image/*;q=0.8'
   };
 
-  // Если ключ задан в Railway Variables — используем его
-  const apiKey = String(process.env.POLLINATIONS_API_KEY || '').trim();
   if (apiKey) {
     headers['Authorization'] = `Bearer ${apiKey}`;
   }
@@ -93,13 +94,13 @@ async function fetchImage(url, filePath) {
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    throw new Error(`HTTP ${response.status} ${errText.slice(0, 120)}`);
+    throw new Error(`HTTP ${response.status} ${errText.slice(0, 200)}`);
   }
 
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.startsWith('image/')) {
     const errText = await response.text().catch(() => '');
-    throw new Error(`Ответ не является картинкой (${contentType}): ${errText.slice(0, 120)}`);
+    throw new Error(`Ответ не является картинкой (${contentType}): ${errText.slice(0, 200)}`);
   }
 
   const buffer = Buffer.from(await response.arrayBuffer());
@@ -112,10 +113,15 @@ async function fetchImage(url, filePath) {
 }
 
 /**
-* Генерирует иллюстрации через Pollinations.ai (упрощённые параметры + увеличенные паузы).
+* Генерация иллюстраций через Pollinations.ai (gen.pollinations.ai)
 */
 export async function generateIllustrations(storyText, deviceId, imageDir) {
   await fs.mkdir(imageDir, { recursive: true });
+
+  const apiKey = String(process.env.POLLINATIONS_API_KEY || '').trim();
+  if (!apiKey) {
+    console.warn('[illustration] ВНИМАНИЕ: POLLINATIONS_API_KEY не задан. Запросы могут отклоняться с ошибкой 402.');
+  }
 
   const anchors = extractCharacterAnchors(storyText);
   const scenes = pickScenes(storyText);
@@ -124,31 +130,31 @@ export async function generateIllustrations(storyText, deviceId, imageDir) {
   console.log(`[illustration] Найдено сцен: ${scenes.length}${anchors ? `, герои: ${anchors}` : ''}`);
 
   const imagePaths = [];
-  const PAUSE_MS = 15000; // 15 секунд между запросами
+  const PAUSE_MS = 6000; // Пауза 6 сек между запросами под лимит requestLimit: 5
 
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
     const characterPart = anchors ? `main characters: ${anchors}, ` : '';
-    // Делаем промпт короче и проще, чтобы снизить шанс ошибки 400
-    const prompt = `fairy tale illustration, ${characterPart}${scene}`.slice(0, 300);
+    const prompt = `Children's book illustration, fairy tale art style, ${characterPart}scene: ${scene}. Soft warm colors, no text, no watermark`.slice(0, 450);
 
     const filename = `story_${safeDevice}_${Date.now()}_${i}.jpg`;
     const filePath = path.join(imageDir, filename);
 
     let saved = false;
     for (let attempt = 1; attempt <= 2; attempt++) {
-      // Минимальный набор параметров: только размер и seed
       const params = new URLSearchParams({
+        model: 'flux',
         width: '1024',
         height: '1024',
         seed: String(Date.now() + i * 997 + attempt * 131)
       });
 
-      const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${params.toString()}`;
+      // Новый эндпоинт gen.pollinations.ai
+      const url = `https://gen.pollinations.ai/image/${encodeURIComponent(prompt)}?${params.toString()}`;
 
       try {
         console.log(`[illustration] Сцена ${i + 1}/${scenes.length}, попытка ${attempt}...`);
-        const bytes = await fetchImage(url, filePath);
+        const bytes = await fetchImage(url, filePath, apiKey);
         console.log(`[illustration] Сохранено: ${filename} (${bytes} байт)`);
         imagePaths.push(filePath);
         saved = true;
