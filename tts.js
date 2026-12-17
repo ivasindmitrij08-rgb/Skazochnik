@@ -2,8 +2,8 @@ import WebSocket from 'ws';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-// Разбиваем длинный текст на части, чтобы не превышать лимиты API
-function splitText(text, maxLen = 4000) {
+// Разбиваем длинный текст на части (лимит Cloud.ru — 16 384 символа на запрос)
+function splitText(text, maxLen = 16000) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
   if (!clean) return [];
   if (clean.length <= maxLen) return [clean];
@@ -26,7 +26,7 @@ function splitText(text, maxLen = 4000) {
   return parts;
 }
 
-// Создаём WAV-файл из сырых PCM-данных (16 бит, моно, 24000 Гц)
+// Собираем WAV из сырого PCM (16 бит, моно, 24000 Гц)
 async function writeWavFromPcm(pcmBuffer, outputPath) {
   const numChannels = 1;
   const sampleRate = 24000;
@@ -39,8 +39,8 @@ async function writeWavFromPcm(pcmBuffer, outputPath) {
   header.writeUInt32LE(36 + pcmBuffer.length, 4);
   header.write('WAVE', 8);
   header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16); // размер fmt-чанка
-  header.writeUInt16LE(1, 20);  // PCM
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
   header.writeUInt16LE(numChannels, 22);
   header.writeUInt32LE(sampleRate, 24);
   header.writeUInt32LE(byteRate, 28);
@@ -49,17 +49,14 @@ async function writeWavFromPcm(pcmBuffer, outputPath) {
   header.write('data', 36);
   header.writeUInt32LE(pcmBuffer.length, 40);
 
-  const wavBuffer = Buffer.concat([header, pcmBuffer]);
-  await fs.writeFile(outputPath, wavBuffer);
+  await fs.writeFile(outputPath, Buffer.concat([header, pcmBuffer]));
 }
 
-// Синтез одного фрагмента текста через Realtime API Cloud.ru
+// Синтез одного фрагмента через Realtime API Cloud.ru
 function synthesizeChunk(text, voice, apiKey) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket('wss://foundation-models.api.cloud.ru/v1/realtime', {
-      headers: {
-        'Authorization': `Bearer ${apiKey}`
-      },
+      headers: { 'Authorization': `Bearer ${apiKey}` },
       timeout: 60000
     });
 
@@ -141,32 +138,33 @@ function synthesizeChunk(text, voice, apiKey) {
 
     ws.on('close', (code, reason) => {
       if (!finished) {
-        if (audioChunks.length > 0) {
-          done();
-        } else {
-          done(new Error(`Cloud.ru TTS: соединение закрыто (${code}) ${reason?.toString() || ''}`));
-        }
+        if (audioChunks.length > 0) done();
+        else done(new Error(`Cloud.ru TTS: соединение закрыто (${code}) ${reason?.toString() || ''}`));
       }
     });
   });
 }
 
 export async function synthesizeSpeech(text, outputWavPath) {
-  // Ключ Cloud.ru: поддерживаем оба возможных имени переменной
   const apiKey = String(process.env.CLOUD_RU_API_KEY || process.env.OPENAI_API_KEY || '').trim();
   if (!apiKey) {
     throw new Error('Не задан API-ключ Cloud.ru (CLOUD_RU_API_KEY или OPENAI_API_KEY)');
   }
 
-  // Голос: можно переопределить через TTS_VOICE, по умолчанию — женский голос Марфа
+  const ALLOWED_VOICES = new Set([
+    'Bab-Freespeech', 'Bab-Debate', 'Bab-Energetic',
+    'Gli-Freespeech', 'Gli-Operator', 'Kaz-Lifelike',
+    'Mer-Operator', 'Tsb-Hesitating', 'Tsb-Freespeech'
+  ]);
+
   let voice = String(process.env.TTS_VOICE || '').trim();
-  if (!voice || !/^[A-Za-z]+_[0-9]+$/.test(voice)) {
-    voice = 'May_24000'; // Марфа, 24 кГц
+  if (!ALLOWED_VOICES.has(voice)) {
+    voice = 'Bab-Freespeech';
   }
 
   console.log('[TTS] Cloud.ru Realtime API: голос', voice);
 
-  const chunks = splitText(text, 4000);
+  const chunks = splitText(text, 16000);
   if (chunks.length === 0) {
     throw new Error('Пустой текст для озвучки');
   }
