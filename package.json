@@ -12,6 +12,7 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
+    "@sefinek/google-tts-api": "^2.1.9",
     "dotenv": "^18.0.10",
     "node-edge-tts": "^1.2.11",
     "videoshow": "^0.1.12",
