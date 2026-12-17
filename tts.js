@@ -1,4 +1,4 @@
-import { EdgeTTS } from 'node-edge-tts';
+import * as googleTTS from '@sefinek/google-tts-api';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -15,23 +15,32 @@ function getFfmpegBin() {
 }
 
 export async function synthesizeSpeech(text, outputWavPath) {
-  let voice = String(process.env.TTS_VOICE || '').trim();
-  if (!/^[a-z]{2}-[A-Z]{2}-.+Neural$/.test(voice)) {
-    voice = 'ru-RU-SvetlanaNeural';
-  }
-
-  console.log('[TTS] Edge TTS (node-edge-tts): голос', voice);
+  console.log('[TTS] Google TTS: начало синтеза');
 
   await fs.mkdir(path.dirname(outputWavPath), { recursive: true });
   const tempMp3Path = outputWavPath.replace(/\.wav$/i, '.mp3');
 
-  const tts = new EdgeTTS({ voice, lang: 'ru-RU' });
-  await tts.ttsPromise(text, tempMp3Path);
+  // Google TTS имеет лимит на длину одного запроса, поэтому разбиваем текст на части
+  const results = await googleTTS.getAllAudioBase64(text, {
+    lang: 'ru',
+    slow: false,
+    host: 'https://translate.google.com',
+    timeout: 15000,
+    splitPunct: ',.?'
+  });
 
-  const stat = await fs.stat(tempMp3Path).catch(() => null);
-  if (!stat || stat.size < 1000) {
-    throw new Error('Edge TTS вернул слишком мало данных (' + (stat?.size || 0) + ' байт)');
+  if (!results || results.length === 0) {
+    throw new Error('Google TTS не вернул аудио');
   }
+
+  const buffers = results.map(r => Buffer.from(r.base64, 'base64'));
+  const fullMp3 = Buffer.concat(buffers);
+
+  if (fullMp3.length < 1000) {
+    throw new Error('Google TTS вернул слишком мало данных (' + fullMp3.length + ' байт)');
+  }
+
+  await fs.writeFile(tempMp3Path, fullMp3);
 
   try {
     console.log('[TTS] Конвертация MP3 -> WAV через ffmpeg...');
