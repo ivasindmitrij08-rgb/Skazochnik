@@ -26,6 +26,60 @@ const MIME = {
   '.wav': 'audio/wav', '.mp4': 'video/mp4', '.jpg': 'image/jpeg'
 };
 
+async function withRetry(operation, { maxAttempts = 2, baseDelay = 1000, maxDelay = 5000 } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await operation(attempt);
+    } catch (error) {
+      lastError = error;
+      if (attempt === maxAttempts) break;
+      const delay = Math.min(baseDelay * Math.pow(2, attempt - 1), maxDelay);
+      console.log(`[Retry] Попытка ${attempt} не удалась (${error.message}). Повтор через ${delay}мс...`);
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+  throw lastError;
+}
+
+// Проверка, что WAV-файл существует, не пустой и имеет корректный заголовок RIFF...WAVE
+function isValidWav(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return false;
+    const stat = fs.statSync(filePath);
+    if (stat.size < 1000) return false;
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(12);
+    fs.readSync(fd, buf, 0, 12, 0);
+    fs.closeSync(fd);
+    return buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE';
+  } catch {
+    return false;
+  }
+}
+
+// Ждём, пока файл допишется и перестанет менять размер
+async function waitForValidWav(filePath, timeoutMs = 20000) {
+  const started = Date.now();
+  let lastSize = -1;
+  let stableCount = 0;
+
+  while (Date.now() - started < timeoutMs) {
+    if (isValidWav(filePath)) {
+      const size = fs.statSync(filePath).size;
+      if (size === lastSize && size > 1000) {
+        stableCount++;
+        if (stableCount >= 2) return true; // размер стабилен 2 проверки подряд
+      } else {
+        lastSize = size;
+        stableCount = 0;
+      }
+    }
+    await new Promise(r => setTimeout(r, 300));
+  }
+  return isValidWav(filePath);
+}
+
 export function buildServer({ env = process.env, store, giga, llm, log = console.log } = {}) {
   const injected = llm ?? giga;
   const llmKey = String(env.OPENAI_API_KEY || env.LLM_API_KEY || '').trim();
@@ -128,51 +182,58 @@ export function buildServer({ env = process.env, store, giga, llm, log = console
         const story = await generate(ctx);
         const count = subscribed ? st.getCount(deviceId) : st.increment(deviceId);
 
-        // 2. Аудио (с защитой от обрыва)
+        // 2. Аудио — ждём файл даже если TTS API прислал ошибку
         let audioUrl = null;
         let audioPath = null;
         try {
-            const audioDir = path.join(PUBLIC, 'audio');
-            if (!fs.existsSync(audioDir)) fs.mkdirSync(audioDir, { recursive: true });
-            const audioFilename = `story_${deviceId.slice(0, 8)}_${Date.now()}.wav`;
-            audioPath = path.join(audioDir, audioFilename);
+          const cleanTextForTTS = story.text.replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1F1E6}-\u{1F1FF}]/gu, '');
+          const audioDir = path.join(PUBLIC, 'audio');
+          if (!fs.existsSync(audioDir)) fs.mkdirSync(audioDir, { recursive: true });
 
-            // Очистка текста от эмодзи
-            const cleanTextForTTS = story.text.replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1F1E6}-\u{1F1FF}]/gu, '');
+          const audioFilename = `story_${deviceId.slice(0, 8)}_${Date.now()}.wav`;
+          const candidatePath = path.join(audioDir, audioFilename);
 
-            await synthesizeSpeech(cleanTextForTTS, audioPath);
+          try {
+            await synthesizeSpeech(cleanTextForTTS, candidatePath);
+          } catch (ttsErr) {
+            log(`[audio] TTS вернул ошибку (${ttsErr.message}), но проверяем, сохранился ли файл...`);
+          }
+
+          // Ждём, пока файл допишется на диск (до 20 секунд)
+          const ok = await waitForValidWav(candidatePath, 20000);
+          if (ok) {
+            audioPath = candidatePath;
             audioUrl = `/audio/${audioFilename}`;
-            log(`[audio] ok ${audioFilename}`);
+            log(`[audio] ok ${audioFilename} (${fs.statSync(audioPath).size} байт)`);
+          } else {
+            log(`[audio] error: файл WAV так и не появился или повреждён`);
+          }
         } catch (audioErr) {
-            log(`[audio] error: ${audioErr.message}`);
-            if (audioPath && fs.existsSync(audioPath)) {
-                audioUrl = `/audio/${path.basename(audioPath)}`;
-                log(`[audio] Внимание: была ошибка, но файл создан и доступен: ${audioUrl}`);
-            }
+          log(`[audio] error: ${audioErr.message}`);
         }
 
         // 3. Видео
         let videoUrl = null;
         try {
-            if (audioPath) {
-                log(`[video] Начинаем генерацию иллюстраций...`);
-                const imageDir = path.join(PUBLIC, 'images');
-                if (!fs.existsSync(imageDir)) fs.mkdirSync(imageDir, { recursive: true });
+          if (audioPath) {
+            log(`[video] Начинаем генерацию иллюстраций...`);
+            const imageDir = path.join(PUBLIC, 'images');
+            if (!fs.existsSync(imageDir)) fs.mkdirSync(imageDir, { recursive: true });
 
-                const imagePaths = await generateIllustrations(story.text, deviceId, imageDir);
-                log(`[video] Иллюстрации готовы: ${imagePaths.length} шт.`);
+            const imagePaths = await generateIllustrations(story.text, deviceId, imageDir);
+            log(`[video] Иллюстрации готовы: ${imagePaths.length} шт.`);
 
-                const videoDir = path.join(PUBLIC, 'video');
-                if (!fs.existsSync(videoDir)) fs.mkdirSync(videoDir, { recursive: true });
-                const videoFilename = `story_${deviceId.slice(0, 8)}_${Date.now()}.mp4`;
-                const videoPath = path.join(videoDir, videoFilename);
+            const videoDir = path.join(PUBLIC, 'video');
+            if (!fs.existsSync(videoDir)) fs.mkdirSync(videoDir, { recursive: true });
+            const videoFilename = `story_${deviceId.slice(0, 8)}_${Date.now()}.mp4`;
+            const videoPath = path.join(videoDir, videoFilename);
 
-                await createStoryVideo(imagePaths, audioPath, videoPath);
-                videoUrl = `/video/${videoFilename}`;
-                log(`[video] ok ${videoFilename}`);
-            }
+            await createStoryVideo(imagePaths, audioPath, videoPath);
+            videoUrl = `/video/${videoFilename}`;
+            log(`[video] ok ${videoFilename}`);
+          }
         } catch (videoErr) {
-            log(`[video] error: ${videoErr.message}`);
+          log(`[video] error: ${videoErr.message}`);
         }
 
         // 4. Ответ
@@ -260,7 +321,7 @@ server.listen(port, '0.0.0.0', () => {
   console.log(`Сказочник запущен: http://localhost:${port}  (режим: ${{ mock: 'ДЕМО, без нейросети', 'openai-compatible': 'нейросеть через cloud.ru', gigachat: 'GigaChat напрямую' }[server.mode] || server.mode})`);
   const KNOWN = ['OPENAI_API_KEY', 'LLM_API_KEY', 'CLOUD_RU_BASE_URL', 'LLM_BASE_URL', 'OPENAI_BASE_URL', 'LLM_MODEL',
     'GIGACHAT_AUTH_KEY', 'GIGACHAT_SCOPE', 'GIGACHAT_MODEL', 'GIGACHAT_OAUTH_URL', 'GIGACHAT_API_URL',
-    'FREE_STORIES', 'PORT', 'MOCK', 'DATA_DIR', 'SUBSCRIBER_IDS', 'TRUST_PROXY', 'CERTS_DIR', 'TTS_VOICE', 'TTS_URL', 'KANDINSKY_API_KEY', 'KANDINSKY_SECRET_KEY'];
+    'FREE_STORIES', 'PORT', 'MOCK', 'DATA_DIR', 'SUBSCRIBER_IDS', 'TRUST_PROXY', 'CERTS_DIR', 'TTS_VOICE', 'TTS_URL', 'KANDINSKY_API_KEY', 'KANDINSKY_SECRET_KEY', 'POLLINATIONS_API_KEY'];
   for (const name of envNames(envPath)) {
     if (KNOWN.includes(name)) continue;
     const hint = suggestName(name, KNOWN);
