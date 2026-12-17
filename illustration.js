@@ -4,7 +4,7 @@ import path from 'node:path';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Убираем лишние символы, кавычки и переносы, чтобы не ломать URL
-function cleanPrompt(text, maxLen = 220) {
+function cleanPrompt(text, maxLen = 180) {
   const cleaned = String(text || '')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/["«»„“”]/g, '')
@@ -19,7 +19,6 @@ function extractCharacterAnchors(storyText) {
   const intro = String(storyText || '').slice(0, 600);
   const matches = new Set();
 
-  // Шаблоны вроде «девочка Маша», «мальчик Ваня», «зайчик Тишка», «кот Мурзик»
   const roleNameRe = /\b(девочк[а-яё]*|мальчик[а-яё]*|ребёнок|ребенок|зайчик[а-яё]*|зайка|котик|кот|кошка|лиса|лисичка|волк|мишка|медведь|принцесса|принц|дракон|робот|дружок|друг|подруга|герой|героиня)\s+([А-ЯЁ][а-яё]+)/gi;
   let m;
   while ((m = roleNameRe.exec(intro)) !== null) {
@@ -27,7 +26,6 @@ function extractCharacterAnchors(storyText) {
     if (matches.size >= 3) break;
   }
 
-  // Если шаблоны не сработали — берём имена собственные с заглавной буквы (кроме первых слов предложений)
   if (matches.size === 0) {
     const sentences = intro.split(/[.!?]+/).map((s) => s.trim()).filter(Boolean);
     for (const s of sentences) {
@@ -49,14 +47,13 @@ function extractCharacterAnchors(storyText) {
 function pickScenes(storyText) {
   const sentences = String(storyText || '')
     .split(/(?<=[.!?])\s+/)
-    .map((s) => cleanPrompt(s, 180))
+    .map((s) => cleanPrompt(s, 160))
     .filter((s) => s.length >= 18);
 
   if (sentences.length === 0) {
-    return [cleanPrompt(storyText, 180) || 'a magical fairy tale adventure'];
+    return [cleanPrompt(storyText, 160) || 'a magical fairy tale adventure'];
   }
 
-  // Оценка "насыщенности" предложения для середины
   const middleStart = Math.floor(sentences.length / 3);
   const middleEnd = Math.max(middleStart + 1, Math.ceil((sentences.length * 2) / 3));
   const middleCandidates = sentences.slice(middleStart, middleEnd);
@@ -70,7 +67,6 @@ function pickScenes(storyText) {
     if (s && !result.includes(s)) result.push(s);
   }
 
-  // Если предложений мало — добираем до 2–3
   for (const s of sentences) {
     if (result.length >= 3) break;
     if (!result.includes(s)) result.push(s);
@@ -80,9 +76,19 @@ function pickScenes(storyText) {
 }
 
 async function fetchImage(url, filePath) {
+  const headers = {
+    'Accept': 'image/jpeg,image/png,image/*;q=0.8'
+  };
+
+  // Если ключ задан в Railway Variables — используем его
+  const apiKey = String(process.env.POLLINATIONS_API_KEY || '').trim();
+  if (apiKey) {
+    headers['Authorization'] = `Bearer ${apiKey}`;
+  }
+
   const response = await fetch(url, {
-    signal: AbortSignal.timeout(60000),
-    headers: { 'Accept': 'image/jpeg,image/png,image/*;q=0.8' }
+    signal: AbortSignal.timeout(90000),
+    headers
   });
 
   if (!response.ok) {
@@ -106,11 +112,7 @@ async function fetchImage(url, filePath) {
 }
 
 /**
-* Генерирует иллюстрации для сказки через Pollinations.ai (без API-ключа).
-* @param {string} storyText - Текст сказки
-* @param {string} deviceId - ID устройства
-* @param {string} imageDir - Папка для сохранения (public/images)
-* @returns {Promise<string[]>} - Массив путей к сохранённым файлам
+* Генерирует иллюстрации через Pollinations.ai (упрощённые параметры + увеличенные паузы).
 */
 export async function generateIllustrations(storyText, deviceId, imageDir) {
   await fs.mkdir(imageDir, { recursive: true });
@@ -122,23 +124,23 @@ export async function generateIllustrations(storyText, deviceId, imageDir) {
   console.log(`[illustration] Найдено сцен: ${scenes.length}${anchors ? `, герои: ${anchors}` : ''}`);
 
   const imagePaths = [];
+  const PAUSE_MS = 15000; // 15 секунд между запросами
 
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
     const characterPart = anchors ? `main characters: ${anchors}, ` : '';
-    const prompt = `Children's book illustration, fairy tale art style, ${characterPart}scene: ${scene}. Soft warm colors, magical atmosphere, detailed digital painting, no text, no watermark`.slice(0, 550);
+    // Делаем промпт короче и проще, чтобы снизить шанс ошибки 400
+    const prompt = `fairy tale illustration, ${characterPart}${scene}`.slice(0, 300);
 
     const filename = `story_${safeDevice}_${Date.now()}_${i}.jpg`;
     const filePath = path.join(imageDir, filename);
 
     let saved = false;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      // Минимальный набор параметров: только размер и seed
       const params = new URLSearchParams({
         width: '1024',
         height: '1024',
-        model: 'flux',
-        nologo: 'true',
-        enhance: 'true',
         seed: String(Date.now() + i * 997 + attempt * 131)
       });
 
@@ -153,7 +155,7 @@ export async function generateIllustrations(storyText, deviceId, imageDir) {
         break;
       } catch (err) {
         console.error(`[illustration] Ошибка (сцена ${i + 1}, попытка ${attempt}): ${err.message}`);
-        if (attempt < 3) await sleep(5000);
+        if (attempt < 2) await sleep(PAUSE_MS);
       }
     }
 
@@ -161,9 +163,8 @@ export async function generateIllustrations(storyText, deviceId, imageDir) {
       console.error(`[illustration] Не удалось сгенерировать сцену ${i + 1}`);
     }
 
-    // Пауза перед следующей сценой, чтобы не превышать лимит Pollinations
     if (i < scenes.length - 1) {
-      await sleep(5500);
+      await sleep(PAUSE_MS);
     }
   }
 
