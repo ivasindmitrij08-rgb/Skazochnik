@@ -15,27 +15,42 @@ function getFfmpegBin() {
 }
 
 export async function synthesizeSpeech(text, outputWavPath) {
-  // Голос можно переопределить через TTS_VOICE, по умолчанию — русский женский
-  const voice = String(process.env.TTS_VOICE  '').trim()  'ru-RU-SvetlanaNeural';
+  const voice = String(process.env.TTS_VOICE || '').trim() || 'ru-RU-SvetlanaNeural';
 
-  console.log([TTS] Edge TTS (node-edge-tts): голос ${voice});
-
-  const tts = new EdgeTTS(text, voice);
-  const tempMp3Path = outputWavPath.replace(/\.wav$/i, '.mp3');
+  console.log(`[TTS] Edge TTS (node-edge-tts): голос ${voice}`);
 
   await fs.mkdir(path.dirname(outputWavPath), { recursive: true });
+  const tempMp3Path = outputWavPath.replace(/\.wav$/i, '.mp3');
 
-  // 1. Синтезируем речь в MP3
-  await tts.toFile(tempMp3Path);
+  const tts = new EdgeTTS(text, voice);
+
+  if (typeof tts.toArrayBuffer === 'function') {
+    const arrayBuffer = await tts.toArrayBuffer();
+    await fs.writeFile(tempMp3Path, Buffer.from(arrayBuffer));
+  } else if (typeof tts.toFilePromise === 'function') {
+    await tts.toFilePromise(tempMp3Path);
+  } else {
+    await new Promise((resolve, reject) => {
+      try {
+        const res = tts.toFile(tempMp3Path, (err) => (err ? reject(err) : resolve()));
+        if (res && typeof res.then === 'function') {
+          res.then(resolve, reject);
+        } else if (tts.toFile.length < 2) {
+          resolve();
+        }
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
 
   const stat = await fs.stat(tempMp3Path).catch(() => null);
   if (!stat || stat.size < 1000) {
-    throw new Error(Edge TTS вернул слишком мало данных (${stat?.size || 0} байт));
+    throw new Error(`Edge TTS вернул слишком мало данных (${stat?.size || 0} байт)`);
   }
 
-  // 2. Конвертируем MP3 в WAV через ffmpeg
   try {
-    console.log([TTS] Конвертация MP3 -> WAV...);
+    console.log(`[TTS] Конвертация MP3 -> WAV через ffmpeg...`);
     await execFileAsync(getFfmpegBin(), [
       '-y',
       '-i', tempMp3Path,
@@ -43,7 +58,7 @@ export async function synthesizeSpeech(text, outputWavPath) {
       '-ac', '1',
       outputWavPath
     ]);
-    console.log([TTS] Аудио успешно сохранено: ${outputWavPath});
+    console.log(`[TTS] Аудио успешно сохранено: ${outputWavPath}`);
   } finally {
     await fs.unlink(tempMp3Path).catch(() => {});
   }
