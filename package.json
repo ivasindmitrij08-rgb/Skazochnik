@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "dotenv": "^18.0.10",
+    "node-edge-tts": "^1.2.11",
     "videoshow": "^0.1.12",
     "ws": "^8.23.1"
   }
