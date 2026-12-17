@@ -8,10 +8,9 @@ const WIN_FFMPEG =
 function getFfmpegBin() {
   if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
   if (process.platform === 'win32' && fs.existsSync(WIN_FFMPEG)) return WIN_FFMPEG;
-  return 'ffmpeg'; // На Railway Linux берётся /usr/bin/ffmpeg из PATH
+  return 'ffmpeg';
 }
 
-// Читаем длительность WAV напрямую из заголовка (без запуска ffprobe)
 function getWavDurationSeconds(filePath) {
   try {
     if (!filePath || !fs.existsSync(filePath)) return 0;
@@ -44,7 +43,7 @@ export async function createStoryVideo(imagePaths, audioPath, outputVideoPath) {
 
   for (const img of imagePaths) {
     if (!fs.existsSync(img)) {
-      throw new Error(Файл изображения не найден: ${img});
+      throw new Error(`Файл изображения не найден: ${img}`);
     }
   }
 
@@ -53,9 +52,6 @@ export async function createStoryVideo(imagePaths, audioPath, outputVideoPath) {
   const hasAudio = Boolean(audioPath && fs.existsSync(audioPath));
   const audioDuration = hasAudio ? getWavDurationSeconds(audioPath) : 0;
 
-  // Длительность показа одной картинки:
-  // если аудио длиннее — распределяем на все картинки с запасом +1 сек,
-  // затем -shortest аккуратно обрежет видео по длине аудио.
   const perImageSeconds =
     audioDuration > 0
       ? Math.min(30, Math.max(5, Math.ceil((audioDuration + 1) / imagePaths.length)))
@@ -64,7 +60,6 @@ export async function createStoryVideo(imagePaths, audioPath, outputVideoPath) {
   const ffmpegBin = getFfmpegBin();
   const args = ['-y'];
 
-  // Входные изображения (10 кадров/с, петля на perImageSeconds секунд)
   for (const img of imagePaths) {
     args.push(
       '-loop', '1',
@@ -80,19 +75,18 @@ export async function createStoryVideo(imagePaths, audioPath, outputVideoPath) {
     args.push('-i', audioPath);
   }
 
-  // Собираем фильтр: масштабируем в 512x512 с паддингом и склеиваем без переходов
   const filters = [];
   for (let i = 0; i < imagePaths.length; i++) {
     filters.push(
-      [${i}:v]scale=512:512:force_original_aspect_ratio=decrease, +
-      pad=512:512:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v${i}]
+      `[${i}:v]scale=512:512:force_original_aspect_ratio=decrease,` +
+      `pad=512:512:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v${i}]`
     );
   }
 
   let videoMapLabel = '[v0]';
   if (imagePaths.length > 1) {
-    const concatInputs = imagePaths.map((_, i) => [v${i}]).join('');
-    filters.push(${concatInputs}concat=n=${imagePaths.length}:v=1:a=0[vout]);
+    const concatInputs = imagePaths.map((_, i) => `[v${i}]`).join('');
+    filters.push(`${concatInputs}concat=n=${imagePaths.length}:v=1:a=0[vout]`);
     videoMapLabel = '[vout]';
   }
 
@@ -100,10 +94,9 @@ export async function createStoryVideo(imagePaths, audioPath, outputVideoPath) {
   args.push('-map', videoMapLabel);
 
   if (audioInputIndex !== -1) {
-    args.push('-map', ${audioInputIndex}:a:0);
+    args.push('-map', `${audioInputIndex}:a:0`);
   }
 
-  // Минимальное потребление памяти + совместимый mp4 (yuv420p)
   args.push(
     '-filter_complex_threads', '1',
     '-c:v', 'libx264',
@@ -134,8 +127,8 @@ export async function createStoryVideo(imagePaths, audioPath, outputVideoPath) {
       if (stderr.length > 4000) stderr = stderr.slice(-4000);
     });
 
-     proc.on('error', (err) => {
-      reject(new Error(Не удалось запустить ffmpeg (${ffmpegBin}): ${err.message}));
+    proc.on('error', (err) => {
+      reject(new Error(`Не удалось запустить ffmpeg (${ffmpegBin}): ${err.message}`));
     });
 
     proc.on('close', (code, signal) => {
@@ -143,8 +136,8 @@ export async function createStoryVideo(imagePaths, audioPath, outputVideoPath) {
         resolve(outputVideoPath);
       } else {
         const tail = stderr.trim().split('\n').slice(-5).join(' | ');
-        reject(new Error(ffmpeg завершился с кодом ${code} (signal: ${signal || 'нет'}). ${tail}));
+        reject(new Error(`ffmpeg завершился с кодом ${code} (signal: ${signal || 'нет'}). ${tail}`));
       }
     });
   });
-}                
+}
