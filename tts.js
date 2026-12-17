@@ -16,29 +16,25 @@ function getFfmpegBin() {
 
 export async function synthesizeSpeech(text, outputWavPath) {
   let voice = String(process.env.TTS_VOICE || '').trim();
-  // Если в TTS_VOICE указано что-то не похожее на голос Edge (например Bab-Debate),
-  // принудительно используем русский голос по умолчанию.
   if (!/^[a-z]{2}-[A-Z]{2}-.+Neural$/.test(voice)) {
     voice = 'ru-RU-SvetlanaNeural';
   }
 
-  console.log([TTS] Edge TTS (node-edge-tts): голос ${voice});
+  console.log('[TTS] Edge TTS (node-edge-tts): голос', voice);
 
   await fs.mkdir(path.dirname(outputWavPath), { recursive: true });
   const tempMp3Path = outputWavPath.replace(/\.wav$/i, '.mp3');
 
   const tts = new EdgeTTS({ voice, lang: 'ru-RU' });
-
-  // Основной метод в node-edge-tts — ttsPromise(text, filepath)
   await tts.ttsPromise(text, tempMp3Path);
 
   const stat = await fs.stat(tempMp3Path).catch(() => null);
   if (!stat || stat.size < 1000) {
-    throw new Error(Edge TTS вернул слишком мало данных (${stat?.size || 0} байт));
+    throw new Error('Edge TTS вернул слишком мало данных (' + (stat?.size || 0) + ' байт)');
   }
 
   try {
-    console.log([TTS] Конвертация MP3 -> WAV через ffmpeg...);
+    console.log('[TTS] Конвертация MP3 -> WAV через ffmpeg...');
     await execFileAsync(getFfmpegBin(), [
       '-y',
       '-i', tempMp3Path,
@@ -46,7 +42,7 @@ export async function synthesizeSpeech(text, outputWavPath) {
       '-ac', '1',
       outputWavPath
     ]);
-    console.log([TTS] Аудио успешно сохранено: ${outputWavPath});
+    console.log('[TTS] Аудио успешно сохранено:', outputWavPath);
   } finally {
     await fs.unlink(tempMp3Path).catch(() => {});
   }
